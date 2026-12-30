@@ -2,20 +2,30 @@
 // No dependencies. Listens on 127.0.0.1 by default (BIND / config.json "bind" to change).
 const http = require('http'), net = require('net'), crypto = require('crypto'), fs = require('fs'), path = require('path');
 const { Sofia, Conn, XMDemux, sofiaHash } = require('./sofia');
-const { muxH264 } = require('./mp4');
+const { FragMuxer } = require('./mp4');
 const { startRelay } = require('./relay');
-let cfg = {}; try { cfg = JSON.parse(fs.readFileSync(path.join(__dirname, 'config.json'), 'utf8')); } catch {}
+// 書き込むファイル(config.json、settings.json、timesync-login.json)の置き場所。DATA_DIR で変えられる(コンテナを read_only にするため)。
+const DATA_DIR = process.env.DATA_DIR || __dirname;
+let cfg = {}; try { cfg = JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'config.json'), 'utf8')); } catch {}
 const PORT = +process.env.PORT || cfg.port || 8088;
 const RELAY_PORT = process.env.RTSP_RELAY_PORT !== undefined ? +process.env.RTSP_RELAY_PORT : (cfg.relayPort !== undefined ? +cfg.relayPort : 8554);   // 0 = off
 const RELAY_BIND = process.env.RTSP_RELAY_BIND || '127.0.0.1';
 const BIND = process.env.BIND || cfg.bind || '127.0.0.1';   // 0.0.0.0 = whole LAN; needs HTTPS (or an SSH tunnel) for WebCodecs off localhost
 const ALLOW_HOSTS = (process.env.ALLOWED_HOSTS || '').split(',').map(x => x.trim().toLowerCase()).filter(Boolean);   // extra host names, e.g. pi.lan
 let HOST = cfg.host || '', SOFIA_PORT = cfg.sofiaPort || 34567, RTSP_PORT = cfg.rtspPort || 554;   // the NVR; set from the web page on first run
+// NVR_HOST を渡したら接続先を固定し、画面からは変えさせない(DVR に届かないとき、ログインしていない人が
+// 接続先を偽の機器に向け、次にログインした人のパスワードを受け取れてしまうのを防ぐ)。
+const HOST_FIXED = !!process.env.NVR_HOST;
+if (HOST_FIXED) {
+  const port = (name, def) => { const v = process.env[name]; if (v === undefined || v === '') return def; const n = Number(v); if (!Number.isInteger(n) || n < 1 || n > 65535) { console.error(`${name} must be 1-65535: ${v}`); process.exit(1); } return n; };
+  HOST = process.env.NVR_HOST.trim(); SOFIA_PORT = port('NVR_SOFIA_PORT', 34567); RTSP_PORT = port('NVR_RTSP_PORT', 554);
+  if (!(HOST.length <= 253 && /^[A-Za-z0-9][A-Za-z0-9.\-]*$/.test(HOST))) { console.error(`NVR_HOST is not an address or host name: ${JSON.stringify(process.env.NVR_HOST)}`); process.exit(1); }
+}
 const PUB = path.join(__dirname, 'public');
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' };
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/json; charset=utf-8' };
 
 // ---- app settings (display name etc.), stored next to the server ----
-const SETTINGS_FILE = path.join(__dirname, 'settings.json');
+const SETTINGS_FILE = path.join(DATA_DIR, 'settings.json');
 const appSettings = { name: 'NetSurveillance NVR', timeSync: { enabled: false, everyMin: 60 } };
 try { Object.assign(appSettings, JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8'))); } catch {}
 
@@ -224,10 +234,21 @@ class WS {
 
 // ---- HTTP API ----
 const LOOPBACK = /^(127\.|localhost$|::1$)/.test(BIND);
+// 前段の HTTPS のプロキシ越しに開く URL(PUBLIC_ORIGINS、カンマ区切り。例 https://dvr.lan)。
+// その Host(プロキシが Host を保つとき)と Origin(WebSocket の確かめ)を許す。
+const PUBLIC_ORIGINS = new Set(), PUBLIC_HOSTS = new Set();
+for (const o of (process.env.PUBLIC_ORIGINS || '').split(',').map(x => x.trim()).filter(Boolean)) {
+  let u; try { u = new URL(o); } catch { console.error(`PUBLIC_ORIGINS: not a URL: ${o}`); process.exit(1); }
+  if (!/^https?:$/.test(u.protocol)) { console.error(`PUBLIC_ORIGINS: use http(s)://: ${o}`); process.exit(1); }
+  PUBLIC_ORIGINS.add(u.origin);
+  PUBLIC_HOSTS.add(u.host.toLowerCase());   // 既定のポートは URL.host に出ない
+  PUBLIC_HOSTS.add(`${u.hostname.toLowerCase()}:${u.port || (u.protocol === 'https:' ? 443 : 80)}`);
+}
 // Host header must be loopback, or (when bound beyond loopback) a bare IPv4 / allow-listed name on our port. Blocks DNS rebinding.
 const hostOk = h => {
   if (typeof h !== 'string') return false;
   if (h === `127.0.0.1:${PORT}` || h === `localhost:${PORT}`) return true;
+  if (PUBLIC_HOSTS.has(h.toLowerCase())) return true;
   if (LOOPBACK) return false;
   const m = /^(.+):(\d+)$/.exec(h);
   if (!m || +m[2] !== PORT) return false;
@@ -248,6 +269,11 @@ async function channels(A) {
   } catch { return cfg.channels || [1, 2, 3, 4].map(id => ({ id, name: `Camera ${id}` })); }
   return A.chanCache;
 }
+// 録画のある日の問い合わせ(OPSCalendar)。2 回続けて応えなかった機種や、非対応の Ret を返した機種では、
+// しばらく(CALENDAR_RECHECK_MS)問い合わせずに「分からない」と返す。接続先を変えたら戻す。
+const calendar = { timeouts: 0, unsupportedUntil: 0 };
+const CALENDAR_TIMEOUT_MS = 5000, CALENDAR_TIMEOUTS_TO_GIVE_UP = 2, CALENDAR_RECHECK_MS = 6 * 3600e3;
+const CALENDAR_UNSUPPORTED_RET = [102, 502, 605];   // 版が違う・命令が無い・機能が無い
 const ptzDog = new Map();
 const PTZ_CMDS = new Set(['DirectionUp', 'DirectionDown', 'DirectionLeft', 'DirectionRight', 'DirectionLeftUp', 'DirectionLeftDown', 'DirectionRightUp', 'DirectionRightDown', 'ZoomTile', 'ZoomWide', 'FocusNear', 'FocusFar', 'IrisSmall', 'IrisLarge', 'GotoPreset', 'SetPreset', 'ClearPreset']);
 
@@ -307,7 +333,11 @@ async function discover(subnet, keepHost) {
 
 // ---- NVR user & group management (accounts live inside the NVR itself) ----
 const NAME_RE = /^[A-Za-z0-9_.\-]{1,16}$/;
-const oops = (m, c = 400) => Object.assign(new Error(m), { status: c });
+// 画面に出るメッセージは英語で返し、画面の側で言語ファイルを引いて訳す。数などが入るときは、
+// key に {0} {1} の入った英語の文、args に値を入れて返す(error は値を入れた英語の文のまま)
+const fillMsg = (key, args) => key.replace(/\{(\d+)\}/g, (m, i) => i < args.length ? String(args[i]) : m);
+const oops = (m, c = 400, args) => Object.assign(new Error(args ? fillMsg(m, args) : m), { status: c }, args ? { key: m, args } : {});
+const errBody = e => ({ error: e.message, ...(e.key ? { key: e.key, args: e.args } : {}) });
 const pubUser = u => ({ name: u.Name, group: u.Group, memo: u.Memo || '', authority: u.AuthorityList || [], reserved: !!u.Reserved, sharable: u.Sharable !== false });
 const pubGroup = g => ({ name: g.Name, memo: g.Memo || '', authority: g.AuthorityList || [] });
 async function userData(S) {
@@ -318,7 +348,7 @@ const canAccount = u => !!(u && (u.AuthorityList || []).includes('Account'));
 function pickAuth(list, all) {
   if (!Array.isArray(list)) throw oops('Bad permission list');
   const bad = list.find(x => !all.includes(x));
-  if (bad) throw oops('Unknown permission: ' + String(bad).slice(0, 30));
+  if (bad) throw oops('Unknown permission: {0}', 400, [String(bad).slice(0, 30)]);
   return [...new Set(list)];
 }
 function checkPass(pw) {
@@ -328,7 +358,7 @@ function checkPass(pw) {
 async function userAdmin(A, S, b) {
   const d = await userData(S), me = d.users.find(u => u.Name === A.user), find = n => d.users.find(u => u.Name === n);
   const need = () => { if (!canAccount(me)) throw oops('Your account may not manage users', 403); };
-  const wr = async (mid, body) => { const r = await S.call(mid, body); if (r.Ret !== 100) throw oops(`NVR refused the change (Ret ${r.Ret})`, 502); return r; };
+  const wr = async (mid, body) => { const r = await S.call(mid, body); if (r.Ret !== 100) throw oops('NVR refused the change (Ret {0})', 502, [r.Ret]); return r; };
   const lockout = after => { if (!after.some(canAccount)) throw oops('That would leave nobody able to manage accounts'); };
   const userBody = (u, name) => ({ AuthorityList: u.AuthorityList, Group: u.Group, Memo: u.Memo || '', Name: name || u.Name, Password: u.Password, Reserved: !!u.Reserved, Sharable: u.Sharable !== false });
   const name = String(b.name || '');
@@ -345,7 +375,7 @@ async function userAdmin(A, S, b) {
     for (let i = 0; i < 5; i++) {
       const r = await S.call(1486, { Name: u.Name, User: u });
       if (r.Ret === 100) return;
-      if (r.Ret !== 104) throw oops(`NVR refused the change (Ret ${r.Ret})`, 502);
+      if (r.Ret !== 104) throw oops('NVR refused the change (Ret {0})', 502, [r.Ret]);
       await new Promise(r => setTimeout(r, 1200));
     }
     throw oops('That user is still signed in at the NVR. Try again in a minute.', 409);
@@ -357,7 +387,7 @@ async function userAdmin(A, S, b) {
       if (typeof b.old !== 'string' || !b.old) throw oops('Enter your current password');
       const r = await S.call(1488, { EncryptType: 'MD5', NewPassWord: sofiaHash(b.new), PassWord: sofiaHash(b.old), UserName: A.user });
       if (r.Ret === 106) throw oops('Current password is wrong');
-      if (r.Ret !== 100) throw oops(`NVR refused the change (Ret ${r.Ret})`, 502);
+      if (r.Ret !== 100) throw oops('NVR refused the change (Ret {0})', 502, [r.Ret]);
       { const l = syncLogin.get(); if (l && l.user === A.user) syncLogin.set(A.user, b.new); }   // keep the saved time-sync login working
       return { ret: 100, relogin: true };
     }
@@ -474,12 +504,19 @@ async function restoreCfg(A, S, b) {
 // ---- keep the NVR clock in step with this computer ----
 // Runs through whoever is signed in. If the user also ticked "keep going when nobody is signed in", the login of
 // that account is kept in timesync-login.json (plain text, never sent to the browser) and used for the check.
-const tsState = { checkedAt: 0, lastCheck: null, driftSec: null, lastSet: null, error: null };
+// 自動同期で合わせる最大のずれ(秒)。これを超えたら合わせずに知らせる。TIMESYNC_MAX_SEC で変えられる(0 以下は上限なし)。
+// 空や数字でない値は既定(3600)に倒す(上限なしに倒さない)。
+const TIMESYNC_MAX_SEC = (raw => { if (raw === undefined || !/^\s*-?\d+(\.\d+)?\s*$/.test(raw)) return 3600; const v = +raw; return v > 0 ? v : Infinity; })(process.env.TIMESYNC_MAX_SEC);
+const tsState = { checkedAt: 0, lastCheck: null, driftSec: null, lastSet: null, error: null, errorKey: null, errorArgs: null };
+// 時刻同期の問題を記録する(error は英語の文、errorKey / errorArgs は画面で訳すための元の文と値)
+const tsError = (key, ...args) => Object.assign(tsState, { error: fillMsg(key, args), errorKey: key, errorArgs: args });
 const saveSettings = () => fs.writeFileSync(SETTINGS_FILE, JSON.stringify(appSettings, null, 2));
-const SYNC_LOGIN_FILE = path.join(__dirname, 'timesync-login.json');
+const SYNC_LOGIN_FILE = path.join(DATA_DIR, 'timesync-login.json');
 const syncLogin = {
-  get() { try { const j = JSON.parse(fs.readFileSync(SYNC_LOGIN_FILE, 'utf8')); return j && j.user && typeof j.password === 'string' ? j : null; } catch { return null; } },
-  set(user, password) { fs.writeFileSync(SYNC_LOGIN_FILE, JSON.stringify({ user, password }), { mode: 0o600 }); tsState.badLogin = false; },
+  // 保存したときの接続先(host と port)と今の接続先が違えば使わない。NVR_HOST を変えて再起動したときに、
+  // 前の DVR のユーザー名とパスワードを新しい接続先へ送らないため(接続先の書かれていない古い形も使わない)。
+  get() { try { const j = JSON.parse(fs.readFileSync(SYNC_LOGIN_FILE, 'utf8')); return j && j.user && typeof j.password === 'string' && j.host === HOST && j.sofiaPort === SOFIA_PORT ? j : null; } catch { return null; } },
+  set(user, password) { fs.writeFileSync(SYNC_LOGIN_FILE, JSON.stringify({ user, password, host: HOST, sofiaPort: SOFIA_PORT }), { mode: 0o600 }); tsState.badLogin = false; },
   clear() { try { fs.unlinkSync(SYNC_LOGIN_FILE); } catch {} }
 };
 async function timeSyncTick() {
@@ -499,15 +536,20 @@ async function timeSyncTick() {
     const nvr = new Date(String(q.OPTimeQuery).replace(' ', 'T')).getTime();
     if (!nvr) throw new Error('could not read the NVR clock');
     const drift = Math.round((Date.now() - nvr) / 1000);
-    tsState.driftSec = drift; tsState.lastCheck = Date.now(); tsState.error = null;
-    if (Math.abs(drift) > 2) {
+    tsState.driftSec = drift; tsState.lastCheck = Date.now(); Object.assign(tsState, { error: null, errorKey: null, errorArgs: null });
+    if (Math.abs(drift) > TIMESYNC_MAX_SEC) {
+      // ずれが大きすぎるときは自動では合わせない。この PC の時計の狂いやタイムゾーンの取り違えで、
+      // 録画の時刻を大きく巻き戻さないため。画面の「Set NVR time to this PC」で手で合わせる。
+      tsError('The NVR clock is {0}s off, more than the automatic limit of {1}s. Check this computer\'s clock, then set the time by hand.', drift, TIMESYNC_MAX_SEC);
+      console.log(`time sync: NVR was ${drift}s off, over the limit of ${TIMESYNC_MAX_SEC}s, not corrected`);
+    } else if (Math.abs(drift) > 2) {
       const r = await sofia.call(1450, { Name: 'OPTimeSetting', OPTimeSetting: fmtT(new Date()) });
       if (r.Ret === 100) { tsState.lastSet = Date.now(); console.log(`time sync: NVR was ${drift}s off, corrected`); }
-      else { tsState.error = `NVR refused the new time (Ret ${r.Ret})`; }
+      else { tsError('NVR refused the new time (Ret {0})', r.Ret); }
     }
   } catch (e) {
-    if (own && /login failed/.test(e.message)) { tsState.badLogin = true; tsState.error = 'The saved login no longer works. Open this page while signed in and save it again.'; }   // do not retry: repeated wrong passwords can lock the NVR account
-    else { tsState.error = e.message; tsState.checkedAt = Date.now() - ts.everyMin * 60e3 + 60e3; }   // retry in a minute
+    if (own && /login failed/.test(e.message)) { tsState.badLogin = true; tsError('The saved login no longer works. Open this page while signed in and save it again.'); }   // do not retry: repeated wrong passwords can lock the NVR account
+    else { tsError(e.message); tsState.checkedAt = Date.now() - ts.everyMin * 60e3 + 60e3; }   // retry in a minute
   } finally { if (own) sofia.shutdown(); }
 }
 setInterval(() => timeSyncTick().catch(() => {}), 20e3).unref();
@@ -543,13 +585,30 @@ async function api(req, res, u, sess) {
   if (p === '/api/files') {
     const ch = (+q.get('ch') || 1) - 1, date = q.get('date') || fmtT(new Date()).slice(0, 10);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return json(res, { error: 'bad date' }, 400);
-    const files = await S.findFiles(ch, `${date} 00:00:00`, `${date} 23:59:59`);
+    const files = await dayFiles(S, ch, date);
     return json(res, files.map(f => ({ begin: f.BeginTime, end: f.EndTime, size: parseInt(f.FileLength, 16) * 1024, name: f.FileName, type: (/\[([A-Z])\]/.exec(f.FileName) || [])[1] || '?' })));
   }
   if (p === '/api/days') {   // days of a month that have recordings (bit i of the mask = day i+1)
     const ch = (+q.get('ch') || 1) - 1, month = q.get('month') || fmtT(new Date()).slice(0, 7);
     if (!/^\d{4}-\d{2}$/.test(month)) return json(res, { error: 'bad month' }, 400);
-    const r = await S.call(1446, { Name: 'OPSCalendar', OPSCalendar: { Channel: ch, Event: '*', FileType: 'h264', Month: +month.slice(5), Year: +month.slice(0, 4) } });
+    // 古い DVR(2014 年ごろのファームウェアなど)は OPSCalendar に応えない。待つと 1 本の制御接続がふさがり、
+    // 他の画面も止まるので、一度応えなかったら以後は問い合わせず「分からない」と返す。
+    if (Date.now() < calendar.unsupportedUntil) return json(res, { ret: -1, days: null, unsupported: true, range: await recordingRange(S) });
+    let r;
+    try {
+      r = await S.call(1446, { Name: 'OPSCalendar', OPSCalendar: { Channel: ch, Event: '*', FileType: 'h264', Month: +month.slice(5), Year: +month.slice(0, 4) } }, CALENDAR_TIMEOUT_MS);
+    } catch (e) {
+      // 再ログインの遅れ(timeout mid 1000)などは数えない。OPSCalendar が続けて応えなかったときだけ非対応と見なす。
+      if (!/timeout mid 1446\b/.test(e.message)) throw e;
+      if (++calendar.timeouts >= CALENDAR_TIMEOUTS_TO_GIVE_UP) {
+        calendar.unsupportedUntil = Date.now() + CALENDAR_RECHECK_MS;
+        console.log('recording calendar: the device did not answer OPSCalendar, treated as unsupported for a while');
+      }
+      // この画面はこれ以上待たせない(画面側は「分からない」として今日を開く)
+      return json(res, { ret: -1, days: null, unsupported: true, range: await recordingRange(S) });
+    }
+    calendar.timeouts = 0;
+    if (CALENDAR_UNSUPPORTED_RET.includes(r.Ret)) { calendar.unsupportedUntil = Date.now() + CALENDAR_RECHECK_MS; return json(res, { ret: r.Ret, days: null, unsupported: true, range: await recordingRange(S) }); }
     let mask = r.OPSCalendar ? r.OPSCalendar.Mask : 0;
     if (typeof mask === 'string') mask = parseInt(mask, 16) || 0;
     const days = []; for (let i = 0; i < 31; i++) if ((mask >>> i) & 1) days.push(i + 1);
@@ -587,7 +646,7 @@ async function api(req, res, u, sess) {
       const r = await userAdmin(A, S, await readBody(req));
       if (r.relogin) { dropAccount(A); res.setHeader('Set-Cookie', 'nvr_sid=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0'); }
       return json(res, r);
-    } catch (e) { if (e.status) return json(res, { error: e.message }, e.status); throw e; }
+    } catch (e) { if (e.status) return json(res, errBody(e), e.status); throw e; }
   }
   if (p === '/api/rtsp' && req.method === 'GET') {   // link for VLC, Frigate, etc. The password is only included when asked for.
     const n = (await channels(A)).length, ch = +q.get('ch') || 1, sub = q.get('sub') === '1' ? 1 : 0;
@@ -611,9 +670,9 @@ async function api(req, res, u, sess) {
       const me = (await userData(S)).users.find(u => u.Name === A.user);
       if (!(me && ((me.AuthorityList || []).includes('ImExport') || canAccount(me)))) return json(res, { error: 'Your account may not import settings' }, 403);
       return json(res, await restoreCfg(A, S, await readBody(req)));
-    } catch (e) { if (e.status) return json(res, { error: e.message }, e.status); throw e; }
+    } catch (e) { if (e.status) return json(res, errBody(e), e.status); throw e; }
   }
-  const tsReply = () => { const l = syncLogin.get(); return { ...appSettings.timeSync, background: l ? { user: l.user } : null, you: A.user, state: tsState }; };
+  const tsReply = () => { const l = syncLogin.get(); return { ...appSettings.timeSync, background: l ? { user: l.user } : null, you: A.user, state: tsState, maxSec: Number.isFinite(TIMESYNC_MAX_SEC) ? TIMESYNC_MAX_SEC : null }; };
   if (p === '/api/timesync' && req.method === 'GET') return json(res, tsReply());
   if (p === '/api/timesync' && req.method === 'POST') {
     const b = await readBody(req);
@@ -622,7 +681,7 @@ async function api(req, res, u, sess) {
     // background: keep the signed-in account's login on disk so the check also runs when nobody is signed in
     if (b.background && appSettings.timeSync.enabled) { const l = syncLogin.get(); if (!l || b.replace || l.user === A.user) syncLogin.set(A.user, A.password); }   // changing only the interval never swaps the saved account
     else syncLogin.clear();
-    tsState.checkedAt = 0; tsState.error = null; saveSettings();
+    tsState.checkedAt = 0; Object.assign(tsState, { error: null, errorKey: null, errorArgs: null }); saveSettings();
     timeSyncTick().catch(() => {});
     return json(res, tsReply());
   }
@@ -630,6 +689,8 @@ async function api(req, res, u, sess) {
     const b = await readBody(req);
     if (!/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(b.time || '')) return json(res, { error: 'bad time' }, 400);
     const r = await S.call(1450, { Name: 'OPTimeSetting', OPTimeSetting: b.time });
+    // 手で合わせたら、自動同期の「ずれが大きすぎる」の表示を消し、次の確認ですぐ確かめ直す
+    if (r.Ret === 100) { Object.assign(tsState, { error: null, errorKey: null, errorArgs: null }); tsState.checkedAt = 0; }
     return json(res, { ret: r.Ret });
   }
   if (p === '/api/machine' && req.method === 'POST') {
@@ -645,24 +706,65 @@ async function api(req, res, u, sess) {
     const r = await S.call(1460, { Name: 'OPStorageManager', OPStorageManager: { Action: b.action, PartNo: +b.part || 0, SerialNo: +b.serial || 0, Type: b.type || 'Data' } });
     return json(res, { ret: r.Ret });
   }
+  // ダウンロードは同時に 1 本だけ(全員で)。DVR が送り出せる量は全体で毎秒 3〜4MB ほどで、重ねると再生も DVR の管理の口も止まりかねない
+  if (p === '/api/download/status') return json(res, { active: download.active ? download.info() : null });
+  if (p === '/api/download/stop' && req.method === 'POST') {   // 強制停止: DVR との接続を切る。送り始めていれば、そこまでを MP4 としてきれいに終える
+    const a = download.active; if (!a) return json(res, { stopped: false });
+    console.log(`download: stopped by ${A.user}: ${a.file}`);
+    a.stop(); return json(res, { stopped: true });
+  }
   if (p === '/api/download') {   // one recording as MP4 (H.264 video, real frame rate)
     const name = q.get('file') || '';
     if (!/^\/idea\d+\/[\d-]+\/\d+\/[\w.\-\[\]@]+\.h264$/.test(name)) return json(res, { error: 'bad file' }, 400);
-    const c = await S.newConn();
-    const frames = []; let fps = 0, idle, finished = false;
-    const done = () => {
-      if (finished) return; finished = true; clearTimeout(idle); c.close();
-      try {
-        const mp4 = muxH264(frames, fps || 25);
-        const fn = name.split('/').pop().replace(/\.h264$/, '').replace(/[^\w.\-]/g, '_') + '.mp4';
-        res.writeHead(200, { 'Content-Type': 'video/mp4', 'Content-Length': mp4.length, 'Content-Disposition': `attachment; filename="${fn}"` });
-        res.end(mp4);
-      } catch (e) { if (!res.headersSent) json(res, { error: e.message }, 502); else res.end(); }
+    // 時間の範囲(画面が録画の中から選ぶ)。DVR は StartTime から送り始める。EndTime を守るとは限らないので、
+    // キーフレームの DVR の時刻が終わりに届いたら、こちらで終える
+    const begin = q.get('begin') || '', end = q.get('end') || '', full = q.get('full') === '1', TM = /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/;
+    if (!TM.test(begin) || !TM.test(end) || end <= begin) return json(res, { error: 'Choose an end time after the start time.', key: 'Choose an end time after the start time.', args: [] }, 400);
+    if (download.active) return json(res, errBody(Object.assign(new Error('Another download is in progress. Wait for it to finish, or stop it.'), { key: 'Another download is in progress. Wait for it to finish, or stop it.', args: [] })), 429);
+    // 分割 MP4 で、届いたそばから送る(全部を組み立ててから送ると、DVR から集める数分のあいだ何も返さず、
+    // 前段のプロキシが時間切れにする。メモリも 1 本の 2 倍食う)。受け手が遅いときは DVR からの受信を止めて待つ
+    // 接続を作るまでに止められた・受け手が切ったときは、そこで抜ける(DVR に再生を開かせない)
+    const me = download.active = { file: name.split('/').pop(), user: A.user, bytes: 0, at: Date.now(), stopped: false, stop() { this.stopped = true; } };
+    const early = () => { if (download.active === me) download.active = null; if (!res.headersSent && !res.destroyed) json(res, { error: 'Download stopped', key: 'Download stopped', args: [] }, 409); };
+    let c;
+    try { c = await S.newConn(); } catch (e) { if (download.active === me) download.active = null; throw e; }
+    if (me.stopped || res.destroyed) { c.close(); return early(); }
+    const fn = `${begin.slice(0, 10)}_${begin.slice(11).replace(/:/g, '')}-${end.slice(11).replace(/:/g, '')}_${name.split('/')[3]}.mp4`;   // 例: 2026-12-29_010500-011000_001.mp4(日付_範囲_チャンネル)
+    let idle, finished = false, started = false, paused = false;
+    const out = buf => {
+      if (finished) return;
+      if (!started) { started = true; res.writeHead(200, { 'Content-Type': 'video/mp4', 'Content-Disposition': `attachment; filename="${fn}"`, 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' }); }
+      me.bytes += buf.length;
+      // 受け手が遅いときは DVR からの受信を止めて待つ。止めているあいだは「届かない」ので、無通信のタイマーも止める
+      // (止めないと 2.5 秒で終わったことにして、途中までのファイルを完了として渡してしまう)
+      if (!res.write(buf) && !paused) { paused = true; clearTimeout(idle); c.sock.pause(); res.once('drain', () => { paused = false; if (finished || c.closed) return; c.sock.resume(); idle = setTimeout(done, 2500); }); }
     };
-    const demux = new XMDemux(f => { if (f.fps) fps = f.fps; frames.push({ key: f.key, data: Buffer.from(f.data) }); });
-    c.on('media', d => { demux.push(d); clearTimeout(idle); idle = setTimeout(done, 2500); });
-    req.on('close', () => { finished = true; clearTimeout(idle); c.close(); });
-    await startPlayback(c, name, q.get('begin'), q.get('end'));
+    const mux = new FragMuxer(out, 25);
+    const done = () => {
+      if (finished) return;
+      clearTimeout(idle); c.close();
+      const ok = mux.end(); finished = true; release();
+      if (started) res.end();
+      else if (!ok) json(res, { error: 'no video data', key: 'no video data', args: [] }, 502);
+    };
+    const release = () => { if (download.active === me) download.active = null; };
+    // 強制停止: 送り始めていれば、そこまでを MP4 としてきれいに終える(ブラウザーは完了として保存する)。
+    // 分割 MP4 は断片ごとに書き切っているので、途中で終えても再生できる。まだ何も送っていなければ 409
+    me.stop = () => { if (finished) return; me.stopped = true; if (started) return done(); finished = true; clearTimeout(idle); c.close(); release(); json(res, { error: 'Download stopped', key: 'Download stopped', args: [] }, 409); };
+    const demux = new XMDemux(f => {
+      if (finished) return;
+      // 範囲の終わり(キーフレームの区切りで、終わりの時刻を含まない)。録画の終わりまでのとき(full)は切らない。
+      // 1 コマも入れないうちは切らない(範囲が短く、最初のキーフレームがもう終わりを過ぎていても、空にしない)
+      if (!full && f.key && f.tm && f.tm >= end && (mux.samples > 0 || mux.cur)) return done();
+      if (f.fps && !mux.init) mux.fps = f.fps;
+      mux.push({ key: f.key, data: Buffer.from(f.data), tm: f.tm });
+    });
+    c.on('media', d => { demux.push(d); clearTimeout(idle); if (!paused) idle = setTimeout(done, 2500); });
+    req.on('close', () => { if (!finished) { finished = true; clearTimeout(idle); c.close(); release(); } });
+    res.on('close', () => { if (!finished) { finished = true; clearTimeout(idle); c.close(); release(); } });
+    try { await startPlayback(c, name, begin, end); }
+    catch (e) { finished = true; c.close(); release(); throw e; }
+    if (finished) return;
     idle = setTimeout(done, 8000);
     return;
   }
@@ -672,7 +774,7 @@ async function api(req, res, u, sess) {
 
 // ---- NVR address: set from the web (first run, or later from Settings / setup page) ----
 const os = require('os');
-const CFG_FILE = path.join(__dirname, 'config.json');
+const CFG_FILE = path.join(DATA_DIR, 'config.json');
 const tcpOpen = (host, port, ms = 2500) => new Promise(res => {
   const s = net.connect({ host, port }), t = setTimeout(() => { s.destroy(); res(false); }, ms);
   s.on('connect', () => { clearTimeout(t); s.destroy(); res(true); });
@@ -694,6 +796,49 @@ const validHost = h => typeof h === 'string' && h.length <= 80 && /^[A-Za-z0-9][
   && (!/^\d+(\.\d+){3}$/.test(h) || h.split('.').every(x => +x <= 255));
 const setupHits = new Map();
 const setupOk = ip => { const f = setupHits.get(ip) || { n: 0, t: Date.now() }; if (Date.now() - f.t > 60e3) { f.n = 0; f.t = Date.now(); } f.n++; setupHits.set(ip, f); return f.n <= 30; };
+// 録画の残っている期間(ストレージの各区画の始まり〜終わりの、いちばん前といちばん後)。
+// カレンダー(OPSCalendar)に応えない機種で、録画のある日の見当に使う。日付が変わるまでためる
+// (始まりの日は上書きで少しずつ動くが、日の単位で見るので当日中は古くてよい)。分からなければ null で、次の問い合わせでまた試す。
+const recRange = { day: '', v: null };
+async function recordingRange(S) {
+  if (recRange.v && recRange.day === fmtT(new Date()).slice(0, 10)) return recRange.v;
+  let from = null, to = null;
+  try {
+    const r = await S.call(1020, { Name: 'StorageInfo' });
+    const ok = v => typeof v === 'string' && /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(v) && !v.startsWith('0000');
+    for (const d of r.StorageInfo || []) for (const pt of d.Partition || []) {
+      for (const v of [pt.OldStartTime, pt.NewStartTime]) if (ok(v) && (!from || v < from)) from = v;
+      for (const v of [pt.OldEndTime, pt.NewEndTime]) if (ok(v) && (!to || v > to)) to = v;
+    }
+  } catch { return null; }   // 次の問い合わせでまた試す
+  recRange.day = fmtT(new Date()).slice(0, 10); recRange.v = from && to ? { from, to } : null;
+  if (recRange.v) pruneFilesCache(recRange.v.from.slice(0, 10));
+  return recRange.v;
+}
+
+// その日の録画の一覧(カメラごと)。終わった日の一覧は変わらないので、ためてボリュームに残す(1 日 1 台の問い合わせは 0.25 秒ほど、
+// 全カメラなら台数分かかる)。今日(まだ録画中)と、録画の残っているいちばん古い日(上書きで消えていく)はためない。
+// 接続先が変わったら捨てる。
+const FILES_CACHE_FILE = path.join(DATA_DIR, 'files-cache.json');
+let filesCache = { target: '', days: {} };
+try { filesCache = JSON.parse(fs.readFileSync(FILES_CACHE_FILE, 'utf8')); if (!filesCache.days) throw 0; } catch { filesCache = { target: '', days: {} }; }
+const cacheTarget = () => `${HOST}:${SOFIA_PORT}`;
+let filesSaveT = null;
+const saveFilesCache = () => { clearTimeout(filesSaveT); filesSaveT = setTimeout(() => { try { fs.writeFileSync(FILES_CACHE_FILE, JSON.stringify(filesCache), { mode: 0o600 }); } catch (e) { console.log('files cache:', e.message); } }, 1000); };
+function pruneFilesCache(oldest) {   // 上書きで消えた日(と、いちばん古い日)の一覧は捨てる
+  let n = 0;
+  for (const k of Object.keys(filesCache.days)) if (k.slice(k.indexOf('|') + 1) <= oldest) { delete filesCache.days[k]; n++; }
+  if (n) saveFilesCache();
+}
+async function dayFiles(S, ch, date) {
+  if (filesCache.target !== cacheTarget()) { filesCache = { target: cacheTarget(), days: {} }; }
+  const k = ch + '|' + date;
+  if (filesCache.days[k]) return filesCache.days[k];
+  const files = await S.findFiles(ch, `${date} 00:00:00`, `${date} 23:59:59`);
+  const r = await recordingRange(S);
+  if (r && date < fmtT(new Date()).slice(0, 10) && date > r.from.slice(0, 10) && date <= r.to.slice(0, 10)) { filesCache.days[k] = files; saveFilesCache(); }
+  return files;
+}
 function applyNvrAddress(host, sp, rp) {
   HOST = host; SOFIA_PORT = sp; RTSP_PORT = rp; cfg.host = host; cfg.channels = null;
   if (sp !== 34567) cfg.sofiaPort = sp; else delete cfg.sofiaPort;
@@ -702,7 +847,8 @@ function applyNvrAddress(host, sp, rp) {
   for (const st of [...streams.values()]) st.stop();
   for (const a of [...accounts.values()]) dropAccount(a);   // everyone signs in again, against the new NVR
   syncLogin.clear();   // the saved login belongs to the old NVR
-  Object.assign(tsState, { checkedAt: 0, lastCheck: null, driftSec: null, lastSet: null, error: null });
+  calendar.timeouts = 0; calendar.unsupportedUntil = 0; recRange.day = ''; recRange.v = null; filesCache = { target: '', days: {} }; saveFilesCache();
+  Object.assign(tsState, { checkedAt: 0, lastCheck: null, driftSec: null, lastSet: null, error: null, errorKey: null, errorArgs: null });
   console.log(`NVR address set to ${host}:${sp}`);
 }
 
@@ -711,14 +857,14 @@ async function authApi(req, res, u, sess) {
   if (p === '/api/branding' && req.method === 'GET') return json(res, { name: appSettings.name, host: HOST });
   if (p === '/api/session') return json(res, sess ? { user: sess.user, name: appSettings.name } : { user: null }, sess ? 200 : 401);
   const sip = req.socket.remoteAddress;
-  const canChange = async () => !HOST || !!sess || !(await tcpOpen(HOST, SOFIA_PORT));   // locked once set, unless you are signed in or the NVR cannot be reached
+  const canChange = async () => !HOST_FIXED && (!HOST || !!sess || !(await tcpOpen(HOST, SOFIA_PORT)));   // locked once set, unless you are signed in or the NVR cannot be reached (never when NVR_HOST fixes it)
   if (p === '/api/setup' && req.method === 'GET') {
     const reachable = HOST ? await tcpOpen(HOST, SOFIA_PORT) : false;
-    return json(res, { configured: !!HOST, host: HOST, sofiaPort: SOFIA_PORT, rtspPort: RTSP_PORT, reachable, signedIn: !!sess, canChange: !HOST || !!sess || !reachable, subnets: localSubnets(), name: appSettings.name });
+    return json(res, { configured: !!HOST, host: HOST, sofiaPort: SOFIA_PORT, rtspPort: RTSP_PORT, reachable, signedIn: !!sess, canChange: !HOST_FIXED && (!HOST || !!sess || !reachable), fixed: HOST_FIXED, subnets: localSubnets(), name: appSettings.name });
   }
   if (p === '/api/nvr/find' && req.method === 'GET') {
     if (!setupOk(sip)) return json(res, { error: 'Too many requests' }, 429);
-    if (!(await canChange())) return json(res, { error: 'Sign in first' }, 403);
+    if (!(await canChange())) return json(res, { error: HOST_FIXED ? 'The NVR address is fixed by NVR_HOST on the server' : 'Sign in first' }, 403);
     const want = u.searchParams.get('subnet'), subs = want ? (privateNet(want) ? [want] : []) : localSubnets().slice(0, 4);
     if (!subs.length) return json(res, { error: want ? 'Use a private network such as 192.168.1' : 'This computer has no private network address', devices: [] }, 400);
     const found = (await Promise.all(subs.map(s => discover(s, true)))).flat().filter(d => d.kind === 'Xiongmai' || d.ports.includes(34567));
@@ -727,13 +873,13 @@ async function authApi(req, res, u, sess) {
   if (req.method !== 'POST' || req.headers['x-nvr'] !== '1' || !/application\/json/.test(req.headers['content-type'] || '')) return json(res, { error: 'bad request' }, 400);
   if (p === '/api/nvr/test' || p === '/api/nvr/set') {
     if (!setupOk(sip)) return json(res, { error: 'Too many requests' }, 429);
-    if (!(await canChange())) return json(res, { error: 'Sign in first' }, 403);
+    if (!(await canChange())) return json(res, { error: HOST_FIXED ? 'The NVR address is fixed by NVR_HOST on the server' : 'Sign in first' }, 403);
     const b = await readBody(req), host = String(b.host || '').trim(), sp = +b.sofiaPort || 34567, rp = +b.rtspPort || 554;
     if (!validHost(host)) return json(res, { error: 'Enter the NVR\'s IP address or host name' }, 400);
     if (!(sp >= 1 && sp <= 65535 && rp >= 1 && rp <= 65535)) return json(res, { error: 'Ports must be 1\u201365535' }, 400);
-    const open = await tcpOpen(host, sp, 4000), why = `Nothing answered at ${host}:${sp}. Check the address, that the NVR is on, and that this computer can reach it.`;
-    if (p === '/api/nvr/test') return json(res, { ok: open, ident: open ? await identify(host) : null, error: open ? undefined : why });
-    if (!open) return json(res, { error: why }, 400);
+    const open = await tcpOpen(host, sp, 4000), whyKey = 'Nothing answered at {0}:{1}. Check the address, that the NVR is on, and that this computer can reach it.', why = { error: fillMsg(whyKey, [host, sp]), key: whyKey, args: [host, sp] };
+    if (p === '/api/nvr/test') return json(res, { ok: open, ident: open ? await identify(host) : null, ...(open ? {} : why) });
+    if (!open) return json(res, why, 400);
     applyNvrAddress(host, sp, rp);
     res.setHeader('Set-Cookie', 'nvr_sid=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0');
     return json(res, { ok: true, host });
@@ -778,6 +924,7 @@ async function authApi(req, res, u, sess) {
   }
   json(res, { error: 'not found' }, 404);
 }
+const download = { active: null, info() { const a = this.active; return { file: a.file, user: a.user, bytes: a.bytes, sec: Math.round((Date.now() - a.at) / 1000) }; } };
 const pbBody = (c, action, file, begin, end) => ({ Name: 'OPPlayBack', OPPlayBack: { Action: action, StartTime: begin, EndTime: end, Parameter: { FileName: file, PlayMode: 'ByName', StreamType: 0, Value: 0, TransMode: 'TCP' } }, SessionID: '0x' + c.sess.toString(16).toUpperCase().padStart(8, '0') });
 async function startPlayback(c, file, begin, end) {
   const r = await c.req(1424, pbBody(c, 'Claim', file, begin, end), false);
@@ -818,7 +965,9 @@ function wsHandshake(req, sock) {
 server.on('upgrade', async (req, sock) => {
   const u = new URL(req.url, 'http://x');
   const origin = req.headers.origin;
-  if (!hostOk(req.headers.host) || (origin && new URL(origin).host !== req.headers.host)) { sock.destroy(); return; }
+  // Origin は「同じ Host」か PUBLIC_ORIGINS のどれか(プロキシが Host を 127.0.0.1:PORT に書き換えても通す)
+  const originOk = o => { try { const u = new URL(o); return u.host === req.headers.host || PUBLIC_ORIGINS.has(u.origin); } catch { return false; } };
+  if (!hostOk(req.headers.host) || (origin && !originOk(origin))) { sock.destroy(); return; }
   const sess = getSession(req);
   if (!sess) { sock.destroy(); return; }
   const A = sess.acct;
@@ -840,6 +989,8 @@ server.on('upgrade', async (req, sock) => {
         if (dropping) return;
         if (!sentMeta && f.key) { sentMeta = true; ws.send(Buffer.concat([Buffer.from([2]), Buffer.from(JSON.stringify({ fps: f.fps || 25, t0: f.tm }))]), true); }
         if (!sentMeta) return;
+        // キーフレームの前に、そのコマの DVR の時刻を送る(種別 4)。画面はこれで再生位置を直す(コマ数だけで数えるとずれが積もる)
+        if (f.key && f.tm) ws.send(Buffer.concat([Buffer.from([4]), Buffer.from(f.tm)]), true);
         ws.send(Buffer.concat([Buffer.from([f.key ? 1 : 0]), f.data]), true);
       });
       demux = newDemux();

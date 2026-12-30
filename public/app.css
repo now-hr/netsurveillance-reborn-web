@@ -131,6 +131,9 @@ th{color:var(--mut);font-weight:500;position:sticky;top:0;background:var(--panel
 .calgrid .day{height:34px;border:1px solid transparent;border-radius:8px;background:none;color:#5a6073;font:inherit;cursor:default}
 .calgrid .day.has{background:#1f3a73;color:#fff;cursor:pointer;font-weight:600}
 .calgrid .day.has:hover{background:#2b4f9c}
+/* 録画のある日が分からない機種: 選べる日は普通の色で、押せることが分かるように */
+.calgrid .day.pick{color:#c9cdd8;cursor:pointer}
+.calgrid .day.pick:hover{background:#2a2f3d}
 .calgrid .day.sel{background:var(--acc);box-shadow:0 0 0 2px #4c8dff55}
 .calgrid .day.today{border-color:#8a91a3}
 .callegend{margin-top:10px;color:var(--mut);font-size:12px;display:flex;align-items:center;gap:6px}
@@ -199,3 +202,24 @@ dialog.dlg::backdrop{background:#000b}
 dialog.dlg .row{grid-template-columns:90px 1fr}dialog.dlg .row select{max-width:none}
 .cam .qsel{position:absolute;left:8px;bottom:8px;font-size:12px;padding:2px 6px;border-radius:6px;background:#000b;border:1px solid #ffffff22;color:#fff;opacity:.75;cursor:pointer;max-width:42%}
 .cam .qsel:hover,.cam .qsel:focus{opacity:1}
+/* 再生: 全カメラ(2×2 など)。マスを押すとその台だけの再生へ */
+.pbgrid{width:100%;height:100%;display:grid;gap:4px;grid-template-columns:repeat(var(--cols,2),1fr);grid-auto-rows:1fr;padding:4px;box-sizing:border-box}
+.pbgrid[hidden]{display:none}
+.ptile{position:relative;min-width:0;min-height:0;background:#000;display:flex;align-items:center;justify-content:center;overflow:hidden;cursor:pointer;border-radius:4px}
+.ptile:hover{outline:1px solid #3f78e0}
+.ptile canvas{max-width:100%;max-height:100%}
+.ptile .tbar{position:absolute;left:8px;right:8px;top:6px;display:flex;justify-content:space-between;font-size:12px;color:#dfe3ec;text-shadow:0 0 3px #000,0 0 3px #000;pointer-events:none}
+.ptile .tstate{position:absolute;left:0;right:0;top:50%;transform:translateY(-50%);text-align:center;color:#8a91a3;font-size:13px;pointer-events:none}
+.ptile .tstate[hidden]{display:none}
+/* 再生: 読み込み中は時刻を動かせない */
+.tlwrap.locked canvas{cursor:wait}
+.list.locked .clip{cursor:wait;opacity:.6}
+/* 再生: 進んでいるダウンロードと、強制停止のボタン */
+.dlbox{display:inline-flex;align-items:center;gap:6px}
+.dlbox[hidden]{display:none}
+/* 再生: ダウンロードの時間の範囲 */
+.dlrange{display:inline-flex;align-items:center;gap:4px}
+.dlrange[hidden]{display:none}
+.dltime{width:6.5em;font-variant-numeric:tabular-nums;text-align:center}
+.dlrow{flex-wrap:wrap}
+.dlrow:not(:has(> :not([hidden]))){display:none}

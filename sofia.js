@@ -92,10 +92,10 @@ class Sofia extends EventEmitter {
     }
     return this.opening;
   }
-  call(mid, obj) {
+  call(mid, obj, timeout) {
     const run = async () => {
       const c = await this.ensure();
-      try { return await c.req(mid, obj); }
+      try { return await c.req(mid, obj, true, timeout); }
       catch (e) { if (/timeout|closed/.test(e.message)) c.close(); throw e; }
     };
     const p = this.chain.then(run, run);

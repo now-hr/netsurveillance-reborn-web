@@ -1,0 +1,73 @@
+# netsurveillance-web(netsurveillance-reborn の写し)。設定は .env(sample.env を写す)。
+#   app : Node のサーバー 1 つ(依存なし)。画面と API、DVR(DVRIP 34567・RTSP 554)への中継。
+#         待ち受けは既定 127.0.0.1:8094。LAN の他の端末からは、前段の HTTPS のリバースプロキシ(Apache など)を通す
+#         (ライブ映像の WebCodecs は HTTPS か localhost でしか動かない)。
+# 書き込むのはボリューム /data だけ(config.json、settings.json、timesync-login.json)。コードは読み取り専用で載せる。
+name: netsurveillance-web
+
+services:
+  # 名前付きボリュームは root の持ち主で作られるので、起動の前に 1000 へ渡す(終わったら止まる)
+  data-perms:
+    image: node:26.15.1-alpine3.25
+    command: ["chown", "1000:1000", "/data"]
+    user: "0:0"
+    read_only: true
+    network_mode: none
+    cap_drop: [ALL]
+    cap_add: [CHOWN]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - data:/data
+
+  app:
+    image: node:26.15.1-alpine3.25
+    depends_on:
+      data-perms:
+        condition: service_completed_successfully
+    command: ["node", "server.js"]
+    working_dir: /app
+    user: "1000:1000"
+    # 常駐させる(時刻の自動同期を続けるため)
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      # DVR の時刻は時差つきの現地時刻なので、時刻の同期はこのタイムゾーンで合わせる
+      TZ: ${WEB_TZ:-Asia/Tokyo}
+      # コンテナの中では全体で待ち受け、外への公開は ports で絞る。PORT は外と同じにする
+      # (server.js は Host ヘッダーが 127.0.0.1:PORT か PUBLIC_ORIGINS の名前であることを確かめる)
+      PORT: ${WEB_PORT:-8094}
+      BIND: 0.0.0.0
+      # 前段の HTTPS のプロキシ越しに開く URL(例 https://dvr.lan)。WebSocket(ライブ・再生)の Origin と Host を許す
+      PUBLIC_ORIGINS: ${WEB_PUBLIC_ORIGINS:-}
+      # 接続先の DVR を固定する(画面からは変えさせない)
+      NVR_HOST: ${NVR_HOST:?NVR_HOST を .env に書いてください(例 192.168.1.10)}
+      NVR_SOFIA_PORT: ${NVR_SOFIA_PORT:-34567}
+      NVR_RTSP_PORT: ${NVR_RTSP_PORT:-554}
+      # VLC などに RTSP を中継する口は使わない
+      RTSP_RELAY_PORT: "0"
+      TIMESYNC_MAX_SEC: ${TIMESYNC_MAX_SEC:-3600}
+      DATA_DIR: /data
+    volumes:
+      - ./server.js:/app/server.js:ro
+      - ./sofia.js:/app/sofia.js:ro
+      - ./relay.js:/app/relay.js:ro
+      - ./mp4.js:/app/mp4.js:ro
+      - ./public:/app/public:ro
+      - data:/data
+    tmpfs:
+      - /tmp:size=8m
+    ports:
+      - "${WEB_BIND:-127.0.0.1}:${WEB_PORT:-8094}:${WEB_PORT:-8094}"
+    # メモリの上限(MP4 のダウンロードは分割 MP4 で届いたそばから送るので、1 本でも数 MB で済む)
+    mem_limit: 2g
+    pids_limit: 64
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  data: {}

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Connect to your NVR</title>
+<title data-i18n>Connect to your NVR</title>
 <style>
   :root{--bg:#0e1015;--panel:#161920;--panel2:#1d212b;--line:#262b38;--fg:#e7e9ef;--mut:#8a91a3;--acc:#4c8dff;--ok:#3ecf8e;--bad:#f0616d;--warn:#f5b84a;color-scheme:dark}
   *{box-sizing:border-box}
@@ -35,88 +35,93 @@
 <body>
 <div class="card">
   <div class="logo"><svg viewBox="0 0 24 24"><rect x="2.5" y="6" width="19" height="12" rx="2.5"/><line x1="6" y1="10.5" x2="14" y2="10.5"/><line x1="6" y1="13.5" x2="10" y2="13.5"/><circle cx="18" cy="12" r="1.2" fill="#fff" stroke="none"/><path d="M6 18v1.5M18 18v1.5"/></svg></div>
-  <h1 id="title">Connect to your NVR</h1>
-  <div class="sub" id="sub">Tell this app where your NVR is. You sign in with its own accounts afterwards.</div>
+  <h1 id="title" data-i18n>Connect to your NVR</h1>
+  <div class="sub" id="sub" data-i18n>Tell this app where your NVR is. You sign in with its own accounts afterwards.</div>
   <div id="status"></div>
   <div id="main" hidden>
-    <h2>Find it on my network</h2>
-    <div class="row"><select id="net"></select><button id="scan">Search</button></div>
-    <input id="subnet" placeholder="e.g. 192.168.1" hidden style="margin-top:8px" aria-label="Network">
+    <h2 data-i18n>Find it on my network</h2>
+    <div class="row"><select id="net"></select><button id="scan" data-i18n>Search</button></div>
+    <input id="subnet" placeholder="e.g. 192.168.1" data-i18n-placeholder hidden style="margin-top:8px" aria-label="Network" data-i18n-aria-label>
     <div id="found"></div>
-    <h2>Or type the address</h2>
-    <label for="host" style="margin-top:0">NVR IP address or host name</label>
+    <h2 data-i18n>Or type the address</h2>
+    <label for="host" style="margin-top:0" data-i18n>NVR IP address or host name</label>
     <input id="host" placeholder="192.168.1.100" autocomplete="off" spellcheck="false">
-    <details><summary>Advanced: ports</summary>
-      <div class="row"><div><label for="sp">Control port</label><input id="sp" type="number" value="34567"></div><div><label for="rp">Video (RTSP) port</label><input id="rp" type="number" value="554"></div></div>
+    <details><summary data-i18n>Advanced: ports</summary>
+      <div class="row"><div><label for="sp" data-i18n>Control port</label><input id="sp" type="number" value="34567"></div><div><label for="rp" data-i18n>Video (RTSP) port</label><input id="rp" type="number" value="554"></div></div>
     </details>
     <div class="msg" id="msg" role="status"></div>
-    <div class="row" style="margin-top:6px"><button id="test">Test connection</button></div>
-    <button class="go" id="save">Save and continue</button>
+    <div class="row" style="margin-top:6px"><button id="test" data-i18n>Test connection</button></div>
+    <button class="go" id="save" data-i18n>Save and continue</button>
   </div>
 </div>
+<script src="i18n.js"></script>
 <script>
 const $ = s => document.querySelector(s);
-const post = (path, body) => fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-NVR': '1' }, body: JSON.stringify(body) }).then(async r => { const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || 'HTTP ' + r.status); return j; });
-const get = path => fetch(path).then(async r => { const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || 'HTTP ' + r.status); return j; });
+const post = (path, body) => fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-NVR': '1' }, body: JSON.stringify(body) }).then(async r => { const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error ? I18N.err(j) : 'HTTP ' + r.status); return j; });
+const get = path => fetch(path).then(async r => { const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error ? I18N.err(j) : 'HTTP ' + r.status); return j; });
 const el = (t, a = {}, ...k) => { const e = document.createElement(t); for (const x in a) x === 'class' ? e.className = a[x] : x.startsWith('on') ? e.addEventListener(x.slice(2), a[x]) : e.setAttribute(x, a[x]); e.append(...k.flat().filter(c => c != null)); return e; };
 const say = (t, cls) => { $('#msg').textContent = t; $('#msg').className = 'msg ' + (cls || ''); };
 let S = null;
 const addr = () => ({ host: $('#host').value.trim(), sofiaPort: +$('#sp').value || 34567, rtspPort: +$('#rp').value || 554 });
 
 async function init() {
-  try { S = await get('/api/setup'); } catch (e) { $('#status').replaceChildren(el('div', { class: 'note' }, 'Cannot reach the server: ' + e.message)); return; }
-  if (S.name) document.title = 'NVR address · ' + S.name;
+  try { S = await get('/api/setup'); } catch (e) { $('#status').replaceChildren(el('div', { class: 'note' }, t('Cannot reach the server: {0}', e.message))); return; }
+  if (S.name) document.title = t('NVR address') + ' · ' + S.name;
   const st = $('#status');
-  if (!S.configured) { $('#title').textContent = 'Welcome'; st.replaceChildren(); }
+  if (!S.configured) { $('#title').textContent = t('Welcome'); st.replaceChildren(); }
   else {
-    $('#title').textContent = 'NVR connection';
-    st.replaceChildren(el('p', { style: 'text-align:center;margin:0 0 14px' }, 'Now connected to ', el('b', {}, S.host), ' ', el('span', { class: S.reachable ? 'ok' : 'bad' }, S.reachable ? '✓ reachable' : '✗ not reachable')));
+    $('#title').textContent = t('NVR connection');
+    st.replaceChildren(el('p', { style: 'text-align:center;margin:0 0 14px' }, t('Now connected to'), ' ', el('b', {}, S.host), ' ', el('span', { class: S.reachable ? 'ok' : 'bad' }, S.reachable ? t('✓ reachable') : t('✗ not reachable'))));
   }
-  if (!S.canChange) {
-    st.append(el('div', { class: 'note' }, 'The address can only be changed by someone signed in. ', el('a', { href: '/login.html' }, 'Sign in'), ', then open Settings › This viewer › NVR connection. If the NVR is switched off or unreachable, this page unlocks by itself.'));
+  if (S.fixed) {   // サーバーの NVR_HOST で固定されている
+    st.append(el('div', { class: 'note' }, t('The NVR address is fixed on the server (NVR_HOST in .env). Change it there and restart the app.')));
     return;
   }
-  if (S.configured && !S.reachable) st.append(el('div', { class: 'note' }, 'The NVR does not answer at this address. Enter its new address below.'));
+  if (!S.canChange) {
+    st.append(el('div', { class: 'note' }, t('The address can only be changed by someone signed in.') + ' ', el('a', { href: '/login.html' }, t('Sign in')), t(', then open Settings › This viewer › NVR connection. If the NVR is switched off or unreachable, this page unlocks by itself.')));
+    return;
+  }
+  if (S.configured && !S.reachable) st.append(el('div', { class: 'note' }, t('The NVR does not answer at this address. Enter its new address below.')));
   $('#main').hidden = false;
   $('#host').value = S.host || '';
   $('#sp').value = S.sofiaPort || 34567; $('#rp').value = S.rtspPort || 554;
-  $('#net').replaceChildren(el('option', { value: '' }, S.subnets.length ? 'All my networks (' + S.subnets.map(x => x + '.x').join(', ') + ')' : 'No network detected'), el('option', { value: '*' }, 'Another network…'));
+  $('#net').replaceChildren(el('option', { value: '' }, S.subnets.length ? t('All my networks ({0})', S.subnets.map(x => x + '.x').join(', ')) : t('No network detected')), el('option', { value: '*' }, t('Another network…')));
   if (!S.configured) scan();
 }
 $('#net').onchange = () => { $('#subnet').hidden = $('#net').value !== '*'; if (!$('#subnet').hidden) $('#subnet').focus(); };
 async function scan() {
   const sub = $('#net').value === '*' ? $('#subnet').value.trim() : '';
   if ($('#net').value === '*' && !sub) { $('#subnet').focus(); return; }
-  $('#scan').disabled = true; $('#scan').textContent = 'Searching…';
-  $('#found').replaceChildren(el('p', { class: 'mut' }, 'Looking for NVRs and cameras (about 10 seconds)…'));
+  $('#scan').disabled = true; $('#scan').textContent = t('Searching…');
+  $('#found').replaceChildren(el('p', { class: 'mut' }, t('Looking for NVRs and cameras (about 10 seconds)…')));
   try {
     const r = await get('/api/nvr/find' + (sub ? '?subnet=' + encodeURIComponent(sub) : ''));
-    $('#found').replaceChildren(...(r.devices.length ? [el('p', { class: 'mut', style: 'margin:10px 0 0' }, 'Pick your NVR. Cameras may show up here too.'), ...r.devices.map(d => el('div', { class: 'dev' },
-      el('div', { class: 't' }, el('b', {}, d.ip), el('span', {}, [d.name, d.model, 'ports ' + d.ports.join(', ')].filter(Boolean).join(' · '))),
-      el('button', { onclick: () => { $('#host').value = d.ip; if (d.port) $('#sp').value = d.port; say('', ''); test(); } }, 'Use')))] : [el('p', { class: 'mut' }, 'Nothing found on ' + r.subnets.map(x => x + '.x').join(', ') + '. Type the address instead, or search another network.')]));
+    $('#found').replaceChildren(...(r.devices.length ? [el('p', { class: 'mut', style: 'margin:10px 0 0' }, t('Pick your NVR. Cameras may show up here too.')), ...r.devices.map(d => el('div', { class: 'dev' },
+      el('div', { class: 't' }, el('b', {}, d.ip), el('span', {}, [d.name, d.model, t('ports {0}', d.ports.join(', '))].filter(Boolean).join(' · '))),
+      el('button', { onclick: () => { $('#host').value = d.ip; if (d.port) $('#sp').value = d.port; say('', ''); test(); } }, t('Use'))))] : [el('p', { class: 'mut' }, t('Nothing found on {0}. Type the address instead, or search another network.', r.subnets.map(x => x + '.x').join(', ')))]));
   } catch (e) { $('#found').replaceChildren(el('p', { class: 'bad' }, e.message)); }
-  $('#scan').disabled = false; $('#scan').textContent = 'Search';
+  $('#scan').disabled = false; $('#scan').textContent = t('Search');
 }
 $('#scan').onclick = scan;
 async function test() {
-  const a = addr(); if (!a.host) { say('Enter an address first', 'bad'); $('#host').focus(); return false; }
-  say('Testing…', 'mut'); $('#test').disabled = true;
+  const a = addr(); if (!a.host) { say(t('Enter an address first'), 'bad'); $('#host').focus(); return false; }
+  say(t('Testing…'), 'mut'); $('#test').disabled = true;
   try {
     const r = await post('/api/nvr/test', a);
-    if (r.ok) { say('✓ Found a device at ' + a.host + (r.ident && r.ident.name ? ' (' + r.ident.name + ')' : '') + '. It answers on the NVR control port.', 'ok'); return true; }
-    say(r.error, 'bad'); return false;
+    if (r.ok) { say(r.ident && r.ident.name ? t('✓ Found a device at {0} ({1}). It answers on the NVR control port.', a.host, r.ident.name) : t('✓ Found a device at {0}. It answers on the NVR control port.', a.host), 'ok'); return true; }
+    say(I18N.err(r), 'bad'); return false;
   } catch (e) { say(e.message, 'bad'); return false; } finally { $('#test').disabled = false; }
 }
 $('#test').onclick = test;
 $('#save').onclick = async () => {
-  const a = addr(); if (!a.host) { say('Enter an address first', 'bad'); return; }
-  if (S.configured && S.host !== a.host && S.signedIn && !confirm('Change the NVR to ' + a.host + '? Everyone will be signed out.')) return;
-  $('#save').disabled = true; say('Saving…', 'mut');
-  try { await post('/api/nvr/set', a); say('Saved. Taking you to the sign-in page…', 'ok'); setTimeout(() => location.href = '/login.html', 700); }
+  const a = addr(); if (!a.host) { say(t('Enter an address first'), 'bad'); return; }
+  if (S.configured && S.host !== a.host && S.signedIn && !confirm(t('Change the NVR to {0}? Everyone will be signed out.', a.host))) return;
+  $('#save').disabled = true; say(t('Saving…'), 'mut');
+  try { await post('/api/nvr/set', a); say(t('Saved. Taking you to the sign-in page…'), 'ok'); setTimeout(() => location.href = '/login.html', 700); }
   catch (e) { say(e.message, 'bad'); $('#save').disabled = false; }
 };
 $('#host').addEventListener('keydown', e => { if (e.key === 'Enter') $('#save').click(); });
-init();
+I18N.ready.then(init);   // 言語ファイルを読み終えてから描画する
 </script>
 </body>
 </html>

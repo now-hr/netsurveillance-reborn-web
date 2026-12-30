@@ -1,90 +1,74 @@
-# netsurveillance-reborn
+# netsurveillance-web
 
-**A modern web viewer and manager for Xiongmai / JFTech "NetSurveillance" NVRs and HVRs.**
-Replaces the old Internet Explorer / ActiveX client. Zero dependencies, just Node.js.
+English | [日本語](README_JA.md)
 
-![Node.js](https://img.shields.io/badge/node-%E2%89%A518-339933?logo=node.js&logoColor=white)
-![Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)
-![License](https://img.shields.io/badge/license-MIT-blue)
+A browser-based viewer and manager for XMeye (Xiongmai / JFTech) DVRs and NVRs. It replaces the old Internet Explorer / ActiveX "NetSurveillance" client. Zero dependencies, just Node.js.
 
----
+This is a fork of [zulsyah/netsurveillance-reborn](https://github.com/zulsyah/netsurveillance-reborn) (MIT), adapted to an older 4-channel DVR (firmware from around 2014). An illustrated guide (Japanese) is in [docs/guide.md](docs/guide.md).
 
 ## Features
 
 | Area | What you get |
 |---|---|
 | **Live view** | RTSP to WebSocket to WebCodecs, main/sub stream per camera, PTZ |
-| **Playback** | Zoomable timeline, fast seeking, MP4 download, calendar of recorded days |
+| **Playback** | Zoomable timeline, fast seeking, all cameras in a time-synced 2×2 grid, calendar of recorded days |
+| **MP4 download** | Streamed as fragmented MP4 while it arrives, with a selectable time range; one download at a time, which can be stopped and still saved |
 | **Monitoring** | Events and alarms, storage, system info |
-| **Configuration** | Searchable settings with a weekly schedule editor, camera auto search, users and groups stored in the NVR |
+| **Configuration** | Searchable settings with a weekly schedule editor, camera auto search, users and groups stored in the DVR |
 | **Backup** | Config backup and restore |
-| **RTSP relay** | Lets VLC play the streams (the NVR's own RTSP link fails in VLC) |
-| **Time sync** | Optional automatic NVR time sync, even when nobody is signed in |
-| **Setup** | NVR address is set from the web page, no file editing |
+| **RTSP relay** | Lets VLC play the streams |
+| **Time sync** | Optional automatic DVR clock sync, even when nobody is signed in |
+| **Languages** | English and Japanese (`public/locales/ja.json`) |
+
+## Changes from upstream
+
+- Playback opens at once on old devices that do not answer the calendar query. Recorded days are still marked, using the storage's recording period.
+- Frame timing follows the DVR time of each key frame, so recordings whose real frame rate differs from the header (about 7 fps at night) play at normal speed.
+- MP4 downloads are streamed, so a reverse proxy no longer times out (the original built the whole hour in memory first).
+- Seeking is locked while video is loading, because rapid re-opening stalls the DVR. Finished days' recording lists are cached (`files-cache.json`).
+- The DVR address is fixed by `NVR_HOST`. The original let anyone change it while the DVR was unreachable.
+- Works behind an HTTPS reverse proxy (`PUBLIC_ORIGINS`), including WebSockets.
+- Automatic time sync leaves offsets larger than `TIMESYNC_MAX_SEC` alone and reports them.
+- Runs with docker compose: binds to 127.0.0.1, read-only code, writes only to a volume.
 
 ## Quick start
 
 ```bash
-node server.js
+cp sample.env .env          # set NVR_HOST to the DVR address
+docker compose up -d
+# open http://127.0.0.1:8094/ and sign in with an account of the DVR itself
+docker compose down         # stop (add -v to delete the saved settings too)
 ```
 
-Open <http://127.0.0.1:8088>. On first run you pick the NVR address, then sign in with an account of the NVR itself.
+Requirements: Docker, and a browser with WebCodecs (Chrome or Edge). WebCodecs needs a secure context: `localhost` works, anything else needs HTTPS.
 
-**Requirements**
+To use it from other PCs, put an HTTPS reverse proxy in front that forwards to `http://127.0.0.1:8094/`, including WebSockets (`/ws`, `/wsp`; on Apache `ProxyPass / http://127.0.0.1:8094/ upgrade=websocket`). Add the URL you open (for example `https://dvr.lan`) to `WEB_PUBLIC_ORIGINS`.
 
-- Node.js 18 or newer
-- A browser with WebCodecs (Chrome or Edge)
-- WebCodecs needs a secure context: `localhost` works, anything else needs HTTPS
+## Configuration (`.env`)
 
-## Configuration
-
-| Setting | How | Default |
+| Variable | Meaning | Default |
 |---|---|---|
-| Web port | env `PORT` or `port` in `config.json` | `8088` |
-| Bind address | env `BIND` or `bind` in `config.json` | `127.0.0.1` (`0.0.0.0` = whole LAN) |
-| Extra host names | env `ALLOWED_HOSTS`, comma separated | none |
-| RTSP relay port | env `RTSP_RELAY_PORT` or `relayPort` | `8554` (`0` = off) |
-| RTSP relay bind | env `RTSP_RELAY_BIND` | `127.0.0.1` |
+| `NVR_HOST` | DVR address (required, cannot be changed from the web page) | none |
+| `NVR_SOFIA_PORT` / `NVR_RTSP_PORT` | DVR DVRIP / RTSP ports | `34567` / `554` |
+| `WEB_BIND` / `WEB_PORT` | Listen address and port | `127.0.0.1` / `8094` |
+| `WEB_PUBLIC_ORIGINS` | URLs opened through an HTTPS proxy, comma separated | none |
+| `WEB_TZ` | Time zone for time sync (the DVR keeps local time) | `Asia/Tokyo` |
+| `TIMESYNC_MAX_SEC` | Largest offset the automatic sync corrects (seconds, `0` = no limit) | `3600` |
 
-When `BIND` is not loopback, bare IPv4 addresses are always accepted as the host name. Any other name must be listed in `ALLOWED_HOSTS`.
-
-`config.json`, `settings.json` and `timesync-login.json` are created at run time and are not in the repository.
-
-## Using it from another PC
-
-```bash
-BIND=0.0.0.0 PORT=8199 node server.js
-```
-
-Then open `http://<server-ip>:8199`. Because that is plain HTTP, the browser hides WebCodecs and live view will not play. Pick one:
-
-1. **SSH tunnel** (no browser changes): `ssh -L 8199:127.0.0.1:8199 user@server`, then open `http://localhost:8199`
-2. **Chrome / Edge flag**: add the address to `chrome://flags/#unsafely-treat-insecure-origin-as-secure`
-3. **HTTPS reverse proxy** in front of the server
-
-## CasaOS
-
-`casaos/docker-compose.yml` runs the viewer as a CasaOS app (`node:22-alpine`, host network, port 8199, LAN bind).
-
-1. Edit the bind-mount `source` to where you cloned this repo.
-2. Copy the file to `/var/lib/casaos/apps/netsurveillance-reborn/`.
-3. Run `docker compose up -d` in that folder.
-
-The same browser limits as above apply when opening it from another PC.
+Running `node server.js` directly also works; see [README_JA.md](README_JA.md) for those settings (`PORT`, `BIND`, `ALLOWED_HOSTS`, `DATA_DIR`, RTSP relay).
 
 ## Security notes
 
-- Sign-in uses the NVR's own accounts. Sessions live in memory. The server stores no passwords, except the optional time-sync login (plain text in `timesync-login.json`, only if you tick that box).
-- By default the server listens on `127.0.0.1` and accepts only `localhost` / `127.0.0.1` host names. LAN mode is opt-in and has no built-in HTTPS, so keep it on a trusted network.
-- Firmware flashing is deliberately not implemented.
+- Sign-in uses the DVR's own accounts. Sessions live in memory and no passwords are stored, except the optional time-sync login (plain text in `timesync-login.json`, only if you enable syncing while nobody is signed in).
+- Keep it on a trusted network. Firmware flashing is deliberately not implemented.
 
-## Naming
+## Tests
 
-The app shows "NetSurveillance NVR" by default. Rename it in **Settings › This viewer**; the name is saved in `settings.json`.
+```bash
+docker run --rm --network none -v "$PWD":/w:ro -w /w node:26.15.1-alpine3.25 node --test tests/*.test.mjs
+```
 
-## Tested with
-
-Firmware `V4.03.R11.C638023D`, hardware `NBD80X16S-KL`. Other Xiongmai devices that speak the same protocol (TCP 34567) may work.
+The tests run against a fake DVR and never contact a real one.
 
 ## License
 
