@@ -4,7 +4,7 @@ English | [日本語](README_JA.md)
 
 A browser-based viewer and manager for XMeye (Xiongmai / JFTech) DVRs and NVRs. It replaces the old Internet Explorer / ActiveX "NetSurveillance" client. Zero dependencies, just Node.js.
 
-This is a fork of [zulsyah/netsurveillance-reborn](https://github.com/zulsyah/netsurveillance-reborn) (MIT), adapted to an older 4-channel DVR (firmware from around 2014). An illustrated guide (Japanese) is in [docs/guide.md](docs/guide.md).
+This is a fork of [zulsyah/netsurveillance-reborn](https://github.com/zulsyah/netsurveillance-reborn) (MIT), adapted to an older 4-channel DVR (firmware from around 2014). An illustrated guide is in [docs/guide.md](docs/guide.md) (Japanese: [docs/guide_ja.md](docs/guide_ja.md)).
 
 ## Features
 

@@ -4,7 +4,7 @@
 
 XMeye 系(Xiongmai)の DVR を、IE の NetSurveillance(ActiveX)の代わりにブラウザで見る・管理する画面です。公開の [zulsyah/netsurveillance-reborn](https://github.com/zulsyah/netsurveillance-reborn)(MIT ライセンス)のフォークで、アナログ 4 チャンネルの DVR(2014 年ごろのファームウェア)に合わせて直したものです。「元の README の内容」の節は、元の README(英語)を日本語にしたもので、機能の一覧と細かい設定はそちらにあります。
 
-画面の写真つきの説明書は [docs/guide.md](docs/guide.md) にあります。
+画面の写真つきの説明書は [docs/guide_ja.md](docs/guide_ja.md)(英語版は [docs/guide.md](docs/guide.md)) にあります。
 
 ## 元からの違い
 

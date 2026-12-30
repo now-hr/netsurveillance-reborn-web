@@ -1,117 +1,119 @@
-# netsurveillance-web の説明書
+# netsurveillance-web guide
 
-XMeye 系(Xiongmai)の DVR を、IE の NetSurveillance(ActiveX)を使わずに、ふつうのブラウザで見たり管理したりするための画面です。ライブ映像、録画の再生とダウンロード、設定、ストレージ、ユーザー、時刻の同期を扱えます。
+English | [日本語](guide_ja.md)
 
-この説明書の画面は、2014 年ごろのファームウェアの 4 チャンネルの DVR につないで撮りました(機種・ファームウェア・シリアル番号・IP アドレスは伏せています)。画面の文言は日本語と英語を切り替えられます。
+A browser screen for viewing and managing XMeye (Xiongmai) DVRs without the Internet Explorer / ActiveX "NetSurveillance" client. It covers live view, recording playback and download, settings, storage, users and time sync.
 
-## 1. 起動する
+The screenshots were taken with a 4-channel DVR running firmware from around 2014 (the model, firmware, serial number and IP address are hidden, and the camera video is blurred). The screen can be switched between English and Japanese.
+
+## 1. Start
 
 ```bash
 cd netsurveillance-web
-cp sample.env .env          # NVR_HOST に DVR のアドレス(例 192.168.1.10)を書く
+cp sample.env .env          # set NVR_HOST to the DVR address (e.g. 192.168.1.10)
 docker compose up -d
 ```
 
-ブラウザで `http://127.0.0.1:8094/` を開きます。止めるときは `docker compose down` です(設定も消すなら `-v` を付けます)。
+Open `http://127.0.0.1:8094/` in a browser. To stop it, run `docker compose down` (add `-v` to delete the saved settings too).
 
-- 接続先の DVR は `.env` の `NVR_HOST` で決まります。画面からは変えられません。
-- 常駐させる作りです(`restart: unless-stopped`)。ホストを再起動しても立ち上がり、時刻の自動同期を続けます。止めておきたいときは `docker compose down` です。
-- ほかの PC やスマホから使うときは、前段の HTTPS のリバースプロキシ(Apache など)から `http://127.0.0.1:8094/` へ中継し、開く URL を `.env` の `WEB_PUBLIC_ORIGINS` に書きます([README_JA.md](../README_JA.md) の「使い方」)。ライブ映像は HTTPS か localhost でないと映りません。
+- The DVR is fixed by `NVR_HOST` in `.env`. It cannot be changed from the screen.
+- It is meant to keep running (`restart: unless-stopped`), so it comes back after a host restart and keeps the time sync going. Use `docker compose down` to keep it stopped.
+- To use it from other PCs or phones, put an HTTPS reverse proxy (Apache or similar) in front that forwards to `http://127.0.0.1:8094/`, and add the URL you open to `WEB_PUBLIC_ORIGINS` in `.env` (see "Quick start" in the [README](../README.md)). Live video only plays over HTTPS or on localhost.
 
-## 2. サインイン
+## 2. Sign in
 
-![サインインの画面](images/01-login.png)
+![Sign-in screen](images/en/01-login.png)
 
-DVR 自身のアカウント(IE の NetSurveillance と同じユーザー名とパスワード)で入ります。アプリはパスワードを保存しません。下の選択で、画面の言語(日本語 / English)を切り替えられます。
+Sign in with an account of the DVR itself (the same user name and password as in the IE NetSurveillance client). The app does not store passwords. The selector at the bottom switches the screen language (English / 日本語).
 
-## 3. ライブ
+## 3. Live
 
-![ライブ(4 画面)](images/02-live.png)
+![Live (all cameras)](images/en/02-live.png)
 
-全部のカメラを並べて映します。上の「画質」で全カメラのストリームを選べます。「自動」は、並べているときは軽いサブストリーム、1 台を開いたときはメインストリームです。
+Shows all cameras side by side. "Quality" at the top picks the stream for all cameras. "Auto" uses the light sub stream in the grid and the main stream when one camera is open.
 
-![ライブ(1 台)](images/03-live-one.png)
+![Live (one camera)](images/en/03-live-one.png)
 
-映像をクリックすると、その 1 台を大きく映します。右下の丸い操作盤は PTZ(首振り・ズーム・フォーカス)で、押しているあいだだけ動きます。PTZ のカメラがつながっていないときは、押しても何も起きません。「静止画」で今の映像を保存し、「← 全カメラ」で並びに戻ります。
+Click a video to show that camera alone. The round pad at the bottom right is PTZ (pan, tilt, zoom, focus) and moves only while you hold it. Without a PTZ camera, pressing it does nothing. "Snapshot" saves the current picture and "← All cameras" goes back to the grid.
 
-## 4. 再生
+## 4. Playback
 
-![再生](images/04-playback.png)
+![Playback](images/en/04-playback.png)
 
-左上でカメラと日付を選ぶと、その日の録画が 1 時間ごとに並びます。録画を押すと再生が始まります。下のタイムラインを押せばその時刻へ飛び、速さ(1×、2× など)も変えられます。「MP4 をダウンロード」で、再生中の 1 本を MP4 で保存します。1 本は 1 時間分(約 400〜800MB)で、DVR から届いたそばから保存していくので、すぐ始まりますが、終わるまで数分かかります。
+Pick a camera and a date at the top left, and that day's recordings are listed by the hour. Click a recording to play it. Click the timeline below to jump to that time, and change the speed (1×, 2× and so on). "Download MP4" saves the recording being played as an MP4. One recording is an hour (about 400–800 MB). It is saved as it arrives from the DVR, so it starts at once but takes a few minutes to finish.
 
-- ダウンロードは、使っている人全員で同時に 1 本だけです(DVR が送り出せる量が少なく、重ねると再生や DVR そのものが止まりかねないため)。ほかのダウンロードが進んでいるあいだは、始められません。
-- 「範囲」で、録画の一部だけを保存できます(既定は録画の全部)。時刻は `01:05:00` の形で入れます。「今」を押すと、いま再生している位置が入ります。始まりと終わりは、その録画の中で選びます。保存されるのは、始まりの少し前のキーフレームから、終わりの手前のキーフレームまでです(キーフレームは 2 秒ほどごと。終わりが録画の終わりなら最後まで入ります)。「範囲」の横に、どの録画の範囲かが出ます。続けて再生で次の録画に移ると、範囲はその録画の全部に戻ります。ファイル名は「日付_範囲_チャンネル.mp4」(例: `2026-12-29_010500-011000_001.mp4`)です。
-- 進んでいるダウンロードがあると、下に「ダウンロード中 ファイル名: ○ MB(○ 秒)」と「ダウンロードを止める」が出ます。止めると DVR との接続をすぐ切り、そこまで受け取った分を MP4 として終えます。ブラウザーには完了と出て、ファイルが保存されます(止めた時刻までの映像が入っています)。誰が始めたダウンロードでも止められます。
+- Only one download runs at a time, for all users together (the DVR can send only so much, and overlapping downloads can stall playback or the DVR itself). While another download is running, a new one cannot start.
+- "Range" saves only part of the recording (the default is the whole recording). Enter times as `01:05:00`. "Now" fills in the current playback position. Start and end must be inside that recording. The file runs from the key frame just before the start to the key frame just before the end (key frames come about every 2 seconds; if the end is the end of the recording, it goes to the very end). Next to "Range" it shows which recording the range belongs to. When auto-next moves on to the next recording, the range resets to the whole of that recording. The file is named "date_range_channel.mp4" (for example `2026-12-29_010500-011000_001.mp4`).
+- While a download is running, the bottom shows "Downloading file name: ○ MB in ○ s" and "Stop download". Stopping cuts the DVR connection at once and finishes what has arrived as an MP4. The browser reports it as complete and saves the file (with the video up to the moment you stopped). Anyone can stop anyone's download.
 
-![日付の選択](images/05-calendar.png)
+![Choosing a date](images/en/05-calendar.png)
 
-終わった日の録画の一覧はアプリがためておくので、2 回目からはすぐ出ます(今日と、録画の残っているいちばん古い日は毎回 DVR に問い合わせます)。
+The app keeps the recording lists of finished days, so they show at once the second time (today and the oldest recorded day are asked from the DVR every time).
 
-日付を押すと暦が開きます。この DVR は「録画のある日」を返さない古い機種なので、かわりにストレージに録画の残っている期間(上の写真では 2026-11-25〜2026-12-30)の日に色を付けます。それより前の日は選べません。開いてみて録画の無かった日は、色が外れます。日付の左右のボタンは、録画のある日へ前後に送ります。
+Click the date to open the calendar. This DVR is an old model that does not answer "which days have recordings", so the calendar instead colors the days inside the period that still has recordings in storage (2026-11-25 to 2026-12-30 in the picture). Days before that cannot be picked. A day that turns out to have no recordings when opened loses its color. The buttons on either side of the date move to the previous or next recorded day.
 
-### 全カメラを同時に再生する
+### Playing all cameras at once
 
-![全カメラの再生](images/10-playback-all.png)
+![Playback of all cameras](images/en/10-playback-all.png)
 
-左の「全カメラ」を押すと、全部のカメラの録画を 2×2 に並べ、時刻をそろえて同時に再生します(もう一度押すと「1 台」に戻ります)。
+Click "All cameras" on the left to play all cameras' recordings in a 2×2 grid, kept at the same time (click again for "One camera").
 
-- 左の一覧は、各カメラの録画を始まりの時刻でまとめた行です。行かタイムラインを押すと、その時刻から全台がそろって始まります。各台の最初の映像が届くまで(最長 5 秒)、時計を止めて待ちます。
-- 一時停止(スペースキーでも)、速さ、←/→ キーの 10 秒送りは全台にかかります。速さは 2× までです(4 台の 4× は、DVR が送り出せる量を超えます)。
-- 1 時間ごとの録画の切り替わりも、止まらずに続けて再生します。どのカメラにも録画の無い時間は飛ばします。
-- 録画の無い時間のカメラは「録画なし」と出ます。
-- マスを押すと、その時刻のまま、そのカメラだけの再生に移ります。「全カメラ」で戻るときも、1 台で見ていた時刻のまま全台がそろって始まります(一時停止していれば、止めたまま戻ります)。
-- 読み込み中(各台の最初の映像が来るまで)は、タイムライン・一覧・マス・←/→ キーで時刻を動かせません(カーソルが待ちの形になります)。動かしたあと 2 秒も同じです。続けて動かすと DVR が再生の開き直しに追いつかず、しばらく応えなくなるためです。1 台の再生も同じで、スライダーも押せません。来ない台があっても 8 秒で動かせるようになります。
-- そろい方は、DVR が映像に付ける時刻(秒まで)が基準です。映像に焼き込まれた時刻で見て、4 台が同じ秒を指します。
+- The list on the left groups the cameras' recordings by start time. Click a row or the timeline and all cameras start together from that time. The clock waits until each camera's first picture arrives (up to 5 seconds).
+- Pause (also the space key), speed, and the ← / → keys (10 seconds back or forward) apply to all cameras. Speed goes up to 2× (4 cameras at 4× is more than the DVR can send).
+- Playback carries on across the hourly recording boundaries without stopping. Times when no camera has recordings are skipped.
+- A camera with no recording at that time shows "no recording".
+- Click a tile to switch to that camera alone, keeping the time. Going back with "All cameras" also keeps the time you were watching, and all cameras start together (if paused, it stays paused).
+- While loading (until each camera's first picture arrives), the timeline, list, tiles and ← / → keys cannot move the time (the cursor shows a wait shape). The same goes for 2 seconds after a move. Moving again and again makes the DVR fall behind re-opening playback, and it stops answering for a while. Single-camera playback works the same way, and its slider is disabled. Even if a camera never answers, the controls unlock after 8 seconds.
+- The cameras are kept in step by the time the DVR attaches to the video (to the second). Judged by the time burned into the video, all 4 cameras show the same second.
 
-## 5. システムと時刻の同期
+## 5. System and time sync
 
-![システム](images/06-system.png)
+![System](images/en/06-system.png)
 
-機種、ファームウェア、稼働時間などが出ます。下の「時刻」の節で、時計を合わせます。
+Shows the model, firmware, uptime and so on. The "Time" section below sets the clock.
 
-- **レコーダーの時刻 / この PC**: 2 つの時計を並べて出します。DVR の時計は、少しずつずれていきます。
-- **レコーダーの時刻をこの PC に合わせる**: 押すと、その場で合わせます。
-- **レコーダーの時計をいつもこのコンピューターに合わせる**: 入れると、「確認の間隔」ごとにずれを確かめ、2 秒を超えていたら合わせます。ずれが 3600 秒(1 時間)を超えているときは、自動では合わせずに画面で知らせます。PC 側の時計の狂いで録画の時刻を大きく巻き戻さないためで、そのときは手で合わせてください(上限は `.env` の `TIMESYNC_MAX_SEC`)。
-- **このアプリに誰もサインインしていないときも合わせる**: 入れると、画面を閉じていても合わせ続けます。そのかわり、今のアカウントのパスワードがボリュームの `timesync-login.json` に平文で残ります。時刻を合わせるだけの権限のアカウントで使うと安全です。
+- **NVR time / This PC**: the two clocks side by side. The DVR clock drifts little by little.
+- **Set NVR time to this PC**: sets it right away.
+- **Always keep the NVR clock in sync with this computer**: when on, the offset is checked at every "Check every" interval and corrected if it is more than 2 seconds. If the offset is more than 3600 seconds (1 hour), it is not corrected automatically but reported on the screen. This keeps a wrong PC clock from moving the recording times far back; set it by hand in that case (the limit is `TIMESYNC_MAX_SEC` in `.env`).
+- **Keep syncing even when nobody is signed in to this app**: when on, it keeps syncing with the screen closed. In return, the password of the current account stays in plain text in `timesync-login.json` in the volume. It is safer with an account that is only allowed to set the time.
 
-この DVR のタイムゾーンは GMT+8(中国時間)の設定のままです。DVR 自身の NTP は無効なので、今は問題ありません。DVR の NTP を有効にすると時計が 1 時間ずれるので、この画面の同期を使ってください。
+This DVR's time zone is still set to GMT+8 (China time). The DVR's own NTP is off, so that is fine for now. Turning on the DVR's NTP would put the clock an hour off, so use the sync on this screen.
 
-その下には、設定のバックアップと復元、ファームウェアの情報、再起動があります。再起動は「REBOOT」と打ってから押す作りです。
+Below that are config backup and restore, firmware information, and reboot. Reboot only works after you type "REBOOT".
 
-## 6. 設定
+## 6. Settings
 
-![設定](images/07-settings.png)
+![Settings](images/en/07-settings.png)
 
-DVR の設定を、項目ごとに読み書きします。左で項目を選び、変えたら下の「変更を保存」で DVR に書き込みます。上の欄で、項目を日本語でも英語でも探せます。
+Reads and writes the DVR settings section by section. Pick a section on the left, change it, and click "Save changes" at the bottom to write it to the DVR. The box at the top searches the settings in English or Japanese.
 
-- ネットワークの設定(IP アドレスなど)を変えると、DVR に届かなくなることがあります。保存の前に確認が出ます。
-- 「この画面」の節では、アプリの表示名と言語を変えられます。
+- Changing the network settings (IP address and so on) can make the DVR unreachable. You are asked to confirm before saving.
+- The "This viewer" section changes the app's display name and language.
 
-## 7. ストレージ
+## 7. Storage
 
-![ストレージ](images/08-storage.png)
+![Storage](images/en/08-storage.png)
 
-HDD の容量、録画の残っている期間、いっぱいになったときの動き(古い録画から上書き)が出ます。「ディスクをフォーマット」は録画をすべて消すので、「FORMAT」と打たないと押せません。
+Shows the HDD capacity, the period that still has recordings, and what happens when it is full (overwrite the oldest recordings). "Format disk" deletes all recordings, so it only works after you type "FORMAT".
 
-## 8. イベント
+## 8. Events
 
-![イベント](images/09-events.png)
+![Events](images/en/09-events.png)
 
-左は、いま起きたアラーム(動体検知など)です。右は DVR のログで、種類と期間を選んで「読み込む」を押すと出ます。サインインやサインアウトも記録されています。
+The left side lists alarms as they happen (motion detection and so on). The right side is the DVR log: pick a type and a period and click "Load". Sign-ins and sign-outs are recorded too.
 
-## 9. そのほか
+## 9. Other screens
 
-- **カメラ**: チャンネルの状態と、IP カメラ(デジタルチャンネル)の追加・変更です。この DVR はアナログの 4 チャンネルなので、主に状態を見るだけです。
-- **ユーザー**: DVR に登録されたアカウントとグループの管理、自分のパスワードの変更です。
-- **RTSP のリンク**: ライブの「RTSP のリンク」で、VLC などで開く URL を作れます。
+- **Cameras**: channel status, and adding or changing IP cameras (digital channels). This DVR has 4 analog channels, so it is mostly for checking status.
+- **Users**: the accounts and groups stored in the DVR, and changing your own password.
+- **RTSP link**: "RTSP link" on the live screen makes a URL to open in VLC and similar players.
 
-## 困ったとき
+## Troubleshooting
 
-| 症状 | 見るところ |
+| Problem | What to check |
 | --- | --- |
-| ライブが黒いまま | HTTPS か localhost で開いているか。ブラウザーは Chrome か Edge か(WebCodecs が要る) |
-| 画面が開かない(403) | 開いた URL の名前が `WEB_PUBLIC_ORIGINS` に書いてあるか |
-| サインインできない | DVR のアカウントか。誤ったパスワードを続けると、DVR がアカウントを締め出すことがある |
-| 再生の一覧が出るまで待つ | 最初の 1 回は、DVR に「録画のある日」を問い合わせて 5 秒待つ(この機種は応えない) |
-| 時刻同期が「問題」と出る | ずれが上限(既定 1 時間)を超えている。この PC の時計を確かめてから、手で合わせる |
+| Live stays black | Is it opened over HTTPS or on localhost? Is the browser Chrome or Edge (WebCodecs is needed)? |
+| The screen does not open (403) | Is the name in the URL listed in `WEB_PUBLIC_ORIGINS`? |
+| Cannot sign in | Is it a DVR account? Repeated wrong passwords can make the DVR lock the account |
+| Waiting for the playback list | The first time, it asks the DVR "which days have recordings" and waits 5 seconds (this model does not answer) |
+| Time sync shows a problem | The offset is above the limit (1 hour by default). Check this PC's clock, then set the time by hand |
