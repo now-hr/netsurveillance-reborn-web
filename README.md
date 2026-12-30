@@ -2,6 +2,10 @@
 
 English | [日本語](README_JA.md)
 
+![Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)
+![License](https://img.shields.io/badge/license-MIT-blue)
+![Docker Compose](https://img.shields.io/badge/docker-compose-2496ED?logo=docker&logoColor=white)
+
 A browser-based viewer and manager for XMeye (Xiongmai / JFTech) DVRs and NVRs. It replaces the old Internet Explorer / ActiveX "NetSurveillance" client. Zero dependencies, just Node.js.
 
 This is a fork of [zulsyah/netsurveillance-reborn](https://github.com/zulsyah/netsurveillance-reborn) (MIT), adapted to an older 4-channel DVR (firmware from around 2014). An illustrated guide is in [docs/guide.md](docs/guide.md) (Japanese: [docs/guide_ja.md](docs/guide_ja.md)).
@@ -61,6 +65,12 @@ Running `node server.js` directly also works; see [README_JA.md](README_JA.md) f
 
 - Sign-in uses the DVR's own accounts. Sessions live in memory and no passwords are stored, except the optional time-sync login (plain text in `timesync-login.json`, only if you enable syncing while nobody is signed in).
 - Keep it on a trusted network. Firmware flashing is deliberately not implemented.
+
+## Tested with
+
+- DVR firmware V4.02 family (2014 build), 4-channel analog DVR
+
+Upstream was tested with firmware `V4.03.R11.C638023D`, hardware `NBD80X16S-KL`. Other Xiongmai devices that speak the same protocol (TCP 34567) may work.
 
 ## Tests
 

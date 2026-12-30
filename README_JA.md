@@ -2,6 +2,10 @@
 
 [English](README.md) | 日本語
 
+![Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)
+![License](https://img.shields.io/badge/license-MIT-blue)
+![Docker Compose](https://img.shields.io/badge/docker-compose-2496ED?logo=docker&logoColor=white)
+
 XMeye 系(Xiongmai)の DVR を、IE の NetSurveillance(ActiveX)の代わりにブラウザで見る・管理する画面です。公開の [zulsyah/netsurveillance-reborn](https://github.com/zulsyah/netsurveillance-reborn)(MIT ライセンス)のフォークで、アナログ 4 チャンネルの DVR(2014 年ごろのファームウェア)に合わせて直したものです。「元の README の内容」の節は、元の README(英語)を日本語にしたもので、機能の一覧と細かい設定はそちらにあります。
 
 画面の写真つきの説明書は [docs/guide_ja.md](docs/guide_ja.md)(英語版は [docs/guide.md](docs/guide.md)) にあります。
@@ -44,6 +48,12 @@ docker compose down         # 止める(設定も消すなら -v)
 | `WEB_PUBLIC_ORIGINS` | 前段の HTTPS のプロキシ越しに開く URL(カンマ区切り) | なし |
 | `WEB_TZ` | 時刻同期に使うタイムゾーン(DVR の時刻は時差つきの現地時刻) | `Asia/Tokyo` |
 | `TIMESYNC_MAX_SEC` | 自動同期で合わせる最大のずれ(秒、0 で上限なし) | `3600` |
+
+## 動作を確かめた機器
+
+- DVR のファームウェア V4.02 系(2014 年のビルド)、アナログ 4 チャンネルの DVR
+
+元のリポジトリが試した機種は、下の「試した機種」にあります。同じプロトコル(TCP 34567)を話すほかの Xiongmai の機器でも動くかもしれません。
 
 ## テスト
 
